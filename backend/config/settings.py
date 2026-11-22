@@ -98,8 +98,10 @@ class LensConfig:
         self.max_file_size_bytes: int = MAX_FILE_SIZE_BYTES
         self.chunk_size: int = DEFAULT_CHUNK_SIZE
         self.chunk_overlap: int = DEFAULT_CHUNK_OVERLAP
-        self.enable_watchdog: bool = False
+        self.enable_watchdog: bool = True
         self.index_structured_data: bool = True
+        self.min_relevance: float = 0.70
+        self.rescan_interval_minutes: int = 30
         self.load()
 
     def load(self):
@@ -119,6 +121,8 @@ class LensConfig:
                     self.chunk_overlap = data.get("chunk_overlap", self.chunk_overlap)
                     self.enable_watchdog = data.get("enable_watchdog", self.enable_watchdog)
                     self.index_structured_data = data.get("index_structured_data", self.index_structured_data)
+                    self.min_relevance = float(data.get("min_relevance", self.min_relevance))
+                    self.rescan_interval_minutes = int(data.get("rescan_interval_minutes", self.rescan_interval_minutes))
             except Exception as e:
                 logger.warning(f"Failed to load config file: {e}")
 
@@ -131,7 +135,9 @@ class LensConfig:
                 "chunk_size": self.chunk_size,
                 "chunk_overlap": self.chunk_overlap,
                 "enable_watchdog": self.enable_watchdog,
-                "index_structured_data": self.index_structured_data
+                "index_structured_data": self.index_structured_data,
+                "min_relevance": self.min_relevance,
+                "rescan_interval_minutes": self.rescan_interval_minutes
             }
             with open(self.config_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2)

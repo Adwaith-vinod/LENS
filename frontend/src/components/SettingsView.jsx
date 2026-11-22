@@ -151,6 +151,69 @@ export default function SettingsView() {
         )}
       </div>
 
+      {/* Retrieval & Watchdog Configuration */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="p-5 rounded-2xl glass-card border border-slate-800 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+              Min Relevance Threshold
+            </h3>
+            <span className="text-xs font-mono text-sky-400 font-bold">
+              {Math.round((config.min_relevance ?? 0.70) * 100)}%
+            </span>
+          </div>
+          <p className="text-xs text-slate-400">
+            Hides weaker matches below this calibrated threshold (70% rule).
+          </p>
+          <input
+            type="range"
+            min="0.30"
+            max="0.95"
+            step="0.05"
+            value={config.min_relevance ?? 0.70}
+            onChange={(e) => setConfig({ ...config, min_relevance: parseFloat(e.target.value) })}
+            className="w-full accent-sky-400 cursor-pointer"
+          />
+        </div>
+
+        <div className="p-5 rounded-2xl glass-card border border-slate-800 space-y-3">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+            Real-Time Auto-Indexing
+          </h3>
+          <p className="text-xs text-slate-400">
+            Automatically detect newly created, modified, or renamed files.
+          </p>
+          <label className="flex items-center space-x-3 cursor-pointer pt-1">
+            <input
+              type="checkbox"
+              checked={Boolean(config.enable_watchdog)}
+              onChange={(e) => setConfig({ ...config, enable_watchdog: e.target.checked })}
+              className="w-4 h-4 rounded text-sky-500 bg-slate-900 border-slate-700 focus:ring-sky-400"
+            />
+            <span className="text-xs font-medium text-slate-200">
+              {config.enable_watchdog ? 'Enabled (Watchdog active)' : 'Disabled (Manual scans only)'}
+            </span>
+          </label>
+        </div>
+
+        <div className="p-5 rounded-2xl glass-card border border-slate-800 space-y-3">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+            Periodic Rescan Interval
+          </h3>
+          <p className="text-xs text-slate-400">
+            Safety net incremental scan interval in minutes (default 30).
+          </p>
+          <input
+            type="number"
+            min="5"
+            max="1440"
+            value={config.rescan_interval_minutes ?? 30}
+            onChange={(e) => setConfig({ ...config, rescan_interval_minutes: parseInt(e.target.value) || 30 })}
+            className="w-full px-3.5 py-2 text-xs rounded-xl glass-input text-white font-mono"
+          />
+        </div>
+      </div>
+
       {/* Chunking & Indexing Configuration */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="p-5 rounded-2xl glass-card border border-slate-800 space-y-3">

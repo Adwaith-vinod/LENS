@@ -525,13 +525,11 @@ def extract_image_ocr(path: Path) -> List[ContentUnit]:
 
 
 def extract_image_metadata(path: Path) -> List[ContentUnit]:
-    """Extract standalone image information and descriptive metadata."""
-    from PIL import Image
-    with Image.open(str(path)) as img:
-        desc = f"Image file: {path.name}, format: {img.format}, dimensions: {img.width}x{img.height}, mode: {img.mode}"
-        return [ContentUnit(
-            unit_type="image",
-            unit_number=1,
-            text=desc,
-            metadata={"width": img.width, "height": img.height, "format": img.format}
-        )]
+    """
+    Extract text from an image only if OCR finds readable text.
+    Never index bogus 'Image file: ... dimensions' metadata strings into the text index.
+    """
+    ocr_units = extract_image_ocr(path)
+    if ocr_units:
+        return ocr_units
+    return []

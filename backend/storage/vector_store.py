@@ -106,6 +106,7 @@ class PersistentVectorStore:
 
 
 _vector_store_instance = None
+_visual_vector_store_instance = None
 
 
 def get_vector_store() -> PersistentVectorStore:
@@ -115,6 +116,18 @@ def get_vector_store() -> PersistentVectorStore:
     return _vector_store_instance
 
 
+def get_visual_vector_store() -> PersistentVectorStore:
+    global _visual_vector_store_instance
+    if _visual_vector_store_instance is None:
+        from backend.config.settings import get_visual_index_path
+        _visual_vector_store_instance = PersistentVectorStore(
+            index_path=get_visual_index_path(),
+            dimension=512  # CLIP ViT-B-32 produces 512-dim vectors
+        )
+    return _visual_vector_store_instance
+
+
 def reset_vector_store():
-    global _vector_store_instance
+    global _vector_store_instance, _visual_vector_store_instance
     _vector_store_instance = None
+    _visual_vector_store_instance = None

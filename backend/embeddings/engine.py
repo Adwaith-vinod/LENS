@@ -1,4 +1,5 @@
 import logging
+import re
 import threading
 from typing import List, Union, Optional
 import numpy as np
@@ -18,6 +19,24 @@ def normalize_vectors(vectors: np.ndarray) -> np.ndarray:
     norms = np.linalg.norm(vectors, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
     return (vectors / norms).astype("float32")
+
+
+def extract_image_query_subject(query: str) -> str:
+    """
+    Extract the visual subject from natural language image search queries.
+    E.g. 'image of a ship' -> 'ship'
+         'find a picture showing a red circle' -> 'red circle'
+         'photo of a green plant' -> 'green plant'
+    """
+    q = query.strip()
+    # Strip common conversational prefixes
+    q = re.sub(r'^(?:find\s+(?:me\s+)?(?:a\s+|an\s+|the\s+)?|search\s+for\s+|show\s+(?:me\s+)?)', '', q, flags=re.IGNORECASE).strip()
+    # Strip image keywords
+    q = re.sub(r'^(?:image|photo|photograph|picture|pic|drawing|screenshot|diagram)\s+(?:of|showing|with|depicting|having)?\s*', '', q, flags=re.IGNORECASE).strip()
+    q = re.sub(r'\s+(?:image|photo|picture|pic)$', '', q, flags=re.IGNORECASE).strip()
+    # Remove leading articles
+    q = re.sub(r'^(?:a|an|the)\s+', '', q, flags=re.IGNORECASE).strip()
+    return q or query.strip()
 
 
 class EmbeddingEngine:
@@ -77,36 +96,69 @@ class EmbeddingEngine:
         emb = self.text_model.encode([query], show_progress_bar=False, convert_to_numpy=True)
         return normalize_vectors(np.array(emb, dtype="float32"))
 
-    def encode_image(self, image_path: str) -> Optional[np.ndarray]:
-        """
-        Encode an image using CLIP if available, or generate visual embedding from image metadata.
-        """
+    def get_clip_model(self):
+        """Get or lazily load the CLIP model."""
         global _clip_available, _visual_model_instance
-        try:
-            from PIL import Image
-            img = Image.open(image_path).convert("RGB")
-            
-            # Check if clip is available
-            if _clip_available is not False:
-                try:
-                    if _visual_model_instance is None:
+        if _clip_available is False:
+            return None
+        if _visual_model_instance is None:
+            with _model_lock:
+                if _visual_model_instance is None and _clip_available is not False:
+                    try:
                         from sentence_transformers import SentenceTransformer
-                        # Use clip-ViT-B-32 for visual embeddings if possible
-                        logger.info("Initializing visual CLIP model...")
+                        logger.info("Initializing visual CLIP model: clip-ViT-B-32")
                         _visual_model_instance = SentenceTransformer("clip-ViT-B-32")
                         _clip_available = True
-                    
-                    emb = _visual_model_instance.encode(img, show_progress_bar=False, convert_to_numpy=True)
-                    return normalize_vectors(np.array(emb, dtype="float32"))
-                except Exception as clip_err:
-                    logger.info(f"CLIP model not available or download failed: {clip_err}. Using text embedding fallback.")
-                    _clip_available = False
+                    except Exception as clip_err:
+                        logger.warning(f"CLIP model could not be loaded: {clip_err}")
+                        _clip_available = False
+                        return None
+        return _visual_model_instance
 
-            # Fallback: create descriptive text from image properties and encode via text_model
-            desc = f"Image {img.filename or ''} size {img.width}x{img.height} format {img.format}"
-            return self.encode_query(desc)
+    def encode_image(self, image_path: str) -> Optional[np.ndarray]:
+        """
+        Encode an image into a normalized 512-dimensional CLIP embedding.
+        Returns None if image cannot be processed or CLIP is unavailable.
+        """
+        clip_model = self.get_clip_model()
+        if clip_model is None:
+            return None
+        try:
+            from PIL import Image
+            with Image.open(image_path) as raw_img:
+                img = raw_img.convert("RGB")
+                emb = clip_model.encode(img, show_progress_bar=False, convert_to_numpy=True)
+                return normalize_vectors(np.array(emb, dtype="float32"))
         except Exception as e:
             logger.warning(f"Failed to encode image {image_path}: {e}")
+            return None
+
+    def encode_clip_text(self, query: str, extract_subject: bool = True) -> Optional[np.ndarray]:
+        """
+        Encode a text search query using CLIP text encoder with prompt ensembling.
+        Returns normalized 512-dimensional vector or None if CLIP is unavailable.
+        """
+        clip_model = self.get_clip_model()
+        if clip_model is None:
+            return None
+        try:
+            subject = extract_image_query_subject(query) if extract_subject else query.strip()
+            if not subject:
+                subject = query.strip() or "image"
+
+            # Ensembled prompt templates for higher zero-shot retrieval accuracy
+            prompts = [
+                subject,
+                f"a photo of {subject}",
+                f"a picture of {subject}",
+                f"an image showing {subject}"
+            ]
+            embs = clip_model.encode(prompts, show_progress_bar=False, convert_to_numpy=True)
+            norm_embs = normalize_vectors(np.array(embs, dtype="float32"))
+            avg_emb = np.mean(norm_embs, axis=0, keepdims=True)
+            return normalize_vectors(avg_emb)
+        except Exception as e:
+            logger.warning(f"Failed to encode CLIP text query '{query}': {e}")
             return None
 
 

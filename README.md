@@ -11,9 +11,10 @@
 Traditional file search engines rely strictly on filename keywords or brittle substring matching. LENS breaks this limitation by understanding natural language queries (e.g., *"Find the document containing details about database normalization"* or *"Find the presentation discussing containerization and Kubernetes"*) and retrieving the exact original files with citations (exact page number, slide number, spreadsheet sheet, or section).
 
 ### 🔒 100% Local-First & Privacy-Preserving
-- **Local Embeddings**: Powered by local `sentence-transformers` models (`all-MiniLM-L6-v2`).
-- **Hybrid Search**: Fuses dense FAISS vector embeddings with sparse SQLite FTS5 BM25 keyword matching via Reciprocal Rank Fusion ($k=60$).
-- **Local Metadata**: Managed by a SQLite database in WAL mode (`data/lens.db`) with busy timeout protection.
+- **Local Text & Visual Embeddings**: Powered by local `sentence-transformers` models (`all-MiniLM-L6-v2` for text and `clip-ViT-B-32` for image retrieval). First run automatically caches weights (~350MB one-time local download).
+- **Hybrid Text Search**: Fuses dense FAISS vector embeddings with sparse SQLite FTS5 BM25 keyword matching via Reciprocal Rank Fusion ($k=60$).
+- **Calibrated Scoring & The 70% Rule**: Mathematically calibrated monotonic score mapping ensuring true matches appear at $\ge 70\%$ while irrelevant hits drop below $50\%$ (see [docs/scoring.md](file:///c:/Users/adwai/OneDrive/Desktop/Projects/LENS/docs/scoring.md)).
+- **Real-Time Auto-Indexing**: Background file system watchdog (`LensDirectoryWatcher`) tracks newly created, modified, renamed, and deleted files with settling debounce.
 - **Zero Cloud Leakage**: File contents and embeddings are never sent to any external server.
 - **Safe & Non-Destructive**: LENS **never** modifies, renames, moves, or deletes your original files.
 

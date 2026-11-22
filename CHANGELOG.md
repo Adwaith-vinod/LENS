@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.1.0] - 2026-11-22
+
+### Added
+- **Real Visual Semantic Search (CLIP ViT-B-32)**:
+  - Added dedicated 512-dimensional FAISS vector index at `lens_visual.index` (`VISUAL_INDEX_PATH`).
+  - Implemented `encode_image` and `encode_clip_text` with prompt ensembling (`"a photo of {x}"`, `"a picture of {x}"`, `"an image showing {x}"`).
+  - Added visual intent routing and dual-search fusion for mixed text/image queries.
+  - Added `GET /api/files/{id}/thumbnail` endpoint generating aspect-ratio-preserving 160x160 webp/jpeg thumbnails.
+- **Calibrated Relevance Scoring & 70% Quality Threshold**:
+  - Calibrated both text and visual cosine similarities to monotonic $[0, 1]$ human-interpretable percentage scores (`docs/scoring.md`).
+  - Added `config.min_relevance = 0.70` default threshold to eliminate low-confidence noise.
+  - Implemented `hidden_count` reporting and UI toggle for "Show N weaker matches".
+- **Deduplication & Move/Rename Tracking**:
+  - Automatic grouping of identical files sharing the same `content_hash` with `also_found_at` citations in search results.
+  - Instant move/rename detection by matching missing paths against newly discovered files sharing the same hash without re-embedding.
+  - Added `scripts/repair_index.py` CLI utility to detect and purge orphaned FAISS vectors and stale SQLite records.
+  - Added `--yes` flag alias to `scripts/reset_index.py`.
+- **Live File System Watchdog & Synchronization**:
+  - Implemented `LensDirectoryWatcher` with background thread, FIFO event queue, and 2.0s settling debounce.
+  - Added Windows cloud placeholder avoidance (`FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`) to prevent forced OneDrive hydration.
+  - Added filtering of temporary and partial files (`.crdownload`, `.tmp`, `~$*`).
+  - Background startup incremental scan and periodic rescan timer in FastAPI `lifespan`.
+- **Frontend Upgrades**:
+  - Image thumbnails and enlarged visual modal previews.
+  - Duplicate location indicators ("Also found at (N)").
+  - Real-time auto-indexing status indicators, queue count, and recently indexed file list.
+  - Settings controls for `min_relevance`, auto-indexing toggle, and periodic rescan intervals.
+
+### Changed
+- Removed bogus metadata string embeddings for image files.
+- Refined image eligibility filters to reject icons (<10KB, <128px, `eclipse/plugins`, `node_modules`, `site-packages`).
+
+---
+
 ## [1.0.0] - 2026-11-22
 
 ### Added

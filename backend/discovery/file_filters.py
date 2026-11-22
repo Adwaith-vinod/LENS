@@ -1,5 +1,6 @@
 
 from pathlib import Path
+from typing import Tuple, Optional
 import stat
 
 
@@ -59,7 +60,11 @@ EXCLUDED_DIRECTORY_NAMES = {
     ".vscode",
     ".idea",
     ".metadata",
-    "meta-inf"
+    "meta-inf",
+    "eclipse",
+    "plugins",
+    "icons",
+    "icon"
 }
 
 # Files that should be excluded from indexing (lock files, build descriptors)
@@ -98,6 +103,61 @@ def is_hidden(path):
 
     except (OSError, AttributeError):
         return False
+
+
+def is_cloud_placeholder(path) -> bool:
+    """
+    Check if a file on Windows is an online-only cloud placeholder (e.g. OneDrive).
+    Reading such a file would trigger an unexpected cloud download.
+    """
+    try:
+        path = Path(path)
+        attributes = getattr(path.stat(), "st_file_attributes", 0)
+        # FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x00400000
+        # FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x00040000
+        if attributes & (0x00400000 | 0x00040000):
+            return True
+    except (OSError, AttributeError):
+        pass
+    return False
+
+
+def is_eligible_image(path, min_dimension: int = 128, min_bytes: int = 10 * 1024) -> Tuple[bool, Optional[str]]:
+    """
+    Check if an image meets eligibility requirements for visual indexing:
+    - Minimum file size (>= 10 KB)
+    - Minimum short-side dimension (>= 128 px)
+    - Not in junk/icon/plugin/resource folders (e.g. eclipse/plugins, icons, node_modules)
+    - Not a Windows cloud placeholder
+    """
+    p = Path(path)
+    if is_cloud_placeholder(p):
+        return False, "cloud_placeholder"
+
+    # Path check: ignore icon folders, app resources, plugins
+    lower_parts = [part.lower() for part in p.parts]
+    junk_folder_names = {"icons", "icon", "eclipse", "plugins", "site-packages", "node_modules", "assets", "resources"}
+    if any(part in junk_folder_names for part in lower_parts[:-1]):
+        return False, "junk or icon directory"
+
+    try:
+        size = p.stat().st_size
+        if size < min_bytes:
+            return False, f"file too small ({size} bytes < {min_bytes})"
+    except OSError as e:
+        return False, str(e)
+
+    # Dimension check using PIL
+    try:
+        from PIL import Image
+        with Image.open(str(p)) as img:
+            w, h = img.size
+            if min(w, h) < min_dimension:
+                return False, f"dimensions too small ({w}x{h} < {min_dimension})"
+    except Exception as e:
+        return False, f"cannot read image dimensions: {e}"
+
+    return True, None
 
 
 def should_skip_directory(directory_path, excluded_dirs=None):
@@ -162,6 +222,10 @@ def is_supported_file(file_path, max_size=None, index_structured_data=None):
         if not file_path.is_file():
             return False
 
+        # Ignore cloud placeholders on Windows
+        if is_cloud_placeholder(file_path):
+            return False
+
         # Filter out junk build/lock files
         if file_path.name.lower() in EXCLUDED_FILE_NAMES:
             return False
@@ -170,6 +234,13 @@ def is_supported_file(file_path, max_size=None, index_structured_data=None):
         # Check supported extensions
         if ext not in SUPPORTED_EXTENSIONS:
             return False
+
+        # Early filter for junk/icon paths
+        if ext in SUPPORTED_FILE_TYPES["images"]:
+            lower_parts = [part.lower() for part in file_path.parts]
+            junk_folders = {"icons", "icon", "eclipse", "plugins", "site-packages", "node_modules"}
+            if any(part in junk_folders for part in lower_parts[:-1]):
+                return False
 
         # Structured data (.json, .xml) check
         allow_structured = (

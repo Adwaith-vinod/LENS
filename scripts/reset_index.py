@@ -70,7 +70,7 @@ def reset_lens_index(reindex: bool = False, force: bool = False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Reset LENS search index and database.")
-    parser.add_argument("--force", "-f", action="store_true", help="Skip confirmation prompt")
+    parser.add_argument("--force", "-f", "--yes", "-y", dest="force", action="store_true", help="Skip confirmation prompt")
     parser.add_argument("--reindex", "-r", action="store_true", help="Immediately run full re-indexing after reset")
     args = parser.parse_args()
 

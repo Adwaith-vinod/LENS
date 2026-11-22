@@ -87,6 +87,19 @@ export default function PreviewModal({ fileId, onClose, onOpenFile, onOpenLocati
                 </span>
               </div>
 
+              {/* Image Preview for visual files */}
+              {data.file.category === 'images' && (
+                <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col items-center justify-center space-y-2">
+                  <img
+                    src={`/api/files/${fileId}/thumbnail`}
+                    alt={data.file.file_name}
+                    className="max-h-72 object-contain rounded-lg border border-slate-700/60 shadow-lg"
+                    onError={(e) => { e.target.style.display = 'none'; }}
+                  />
+                  <span className="text-[11px] text-slate-500 font-mono">Visual representation via CLIP ViT-B-32</span>
+                </div>
+              )}
+
               {/* Chunks List */}
               <div className="space-y-3 pt-2">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">

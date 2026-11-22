@@ -146,6 +146,29 @@ export default function IndexingDashboard() {
         </div>
       )}
 
+      {/* Watchdog Status & Metrics */}
+      <div className="p-4 rounded-2xl glass-card bg-slate-900/60 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+        <div className="flex items-center space-x-3">
+          <div className="flex items-center space-x-2">
+            <span
+              className={`w-2 h-2 rounded-full ${
+                status?.watchdog?.running ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
+              }`}
+            />
+            <span className="font-semibold text-slate-200">
+              Auto-indexing: {status?.watchdog?.running ? 'ACTIVE' : 'IDLE'}
+            </span>
+          </div>
+          <span className="text-slate-600">|</span>
+          <span className="text-slate-400">
+            Watcher Queue: <strong className="text-sky-300 font-mono">{status?.watchdog?.queue_length ?? 0}</strong>
+          </span>
+        </div>
+        <div className="text-slate-400 font-mono text-[11px]">
+          Visual Vector Store: <strong className="text-emerald-400">{stats?.total_images ?? 0}</strong> images indexed
+        </div>
+      </div>
+
       {/* Metric Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div className="p-4 rounded-xl glass-card bg-slate-900/60 border border-slate-800">
@@ -208,6 +231,34 @@ export default function IndexingDashboard() {
                 <span className="text-xs font-medium text-slate-300 capitalize">{category}</span>
                 <span className="text-xs font-bold text-sky-400 font-mono px-2 py-0.5 rounded bg-sky-500/10 border border-sky-500/20">
                   {count}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Recently Added Files from Watchdog */}
+      {status?.watchdog?.recently_added && status.watchdog.recently_added.length > 0 && (
+        <div className="p-5 rounded-2xl glass-card border border-slate-800 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center space-x-2">
+              <Clock className="w-3.5 h-3.5 text-sky-400" />
+              <span>Recently Auto-Indexed Files</span>
+            </h3>
+            <span className="text-[11px] text-slate-500">
+              {status.watchdog.recently_added.length} files detected
+            </span>
+          </div>
+          <div className="divide-y divide-slate-800/80 max-h-56 overflow-y-auto font-mono text-xs">
+            {status.watchdog.recently_added.map((item, idx) => (
+              <div key={idx} className="py-2 flex items-center justify-between text-slate-300">
+                <div className="truncate max-w-lg">
+                  <span className="text-white font-sans font-medium mr-2">{item.file_name}</span>
+                  <span className="text-slate-500 text-[11px]">{item.file_path}</span>
+                </div>
+                <span className="text-slate-500 text-[11px] flex-shrink-0 ml-2">
+                  {new Date(item.timestamp).toLocaleTimeString()}
                 </span>
               </div>
             ))}

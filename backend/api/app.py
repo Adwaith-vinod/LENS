@@ -4,12 +4,14 @@ import logging
 from typing import List, Optional, Dict, Any
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Header, Depends, Request, Response
+from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from backend.config.settings import config, get_data_dir
 from backend.discovery.system_discovery import discover_fixed_drives
 from backend.storage.db import get_db
+from backend.storage.vector_store import get_vector_store, get_visual_vector_store
 from backend.indexing.indexer import get_indexer
 from backend.search.engine import get_search_engine
 from backend.services.file_service import get_file_service
@@ -48,16 +50,63 @@ def require_token(request: Request, x_lens_token: Optional[str] = Header(None)):
     return True
 
 
+import asyncio
+
+_scheduler_task = None
+
+
+async def periodic_rescan_loop():
+    """Periodic safety net rescan every N minutes."""
+    try:
+        # Wait 5 seconds after startup for server to stabilize before initial incremental scan
+        await asyncio.sleep(5)
+        logger.info("Running startup incremental file scan...")
+        get_indexer().start_indexing(background=True)
+
+        while True:
+            interval_min = max(getattr(config, "rescan_interval_minutes", 30), 5)
+            await asyncio.sleep(interval_min * 60)
+            logger.info("Running periodic background fallback rescan...")
+            get_indexer().start_indexing(background=True)
+    except asyncio.CancelledError:
+        pass
+    except Exception as e:
+        logger.warning(f"Error in periodic rescan loop: {e}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global _scheduler_task
     # Preload SentenceTransformer model on server startup
     try:
         logger.info("Lifespan: preloading embedding model...")
-        get_embedding_engine().get_model()
-        logger.info("Lifespan: embedding model ready.")
+        get_embedding_engine().text_model
+        logger.info("Lifespan: text embedding model ready.")
     except Exception as e:
         logger.warning(f"Lifespan: could not preload embedding model: {e}")
+
+    # Start directory watcher if enabled
+    if getattr(config, "enable_watchdog", True) and os.environ.get("LENS_TEST_MODE") != "1":
+        try:
+            from backend.indexing.monitor import get_watcher
+            get_watcher().start()
+        except Exception as e:
+            logger.warning(f"Lifespan: could not start directory watcher: {e}")
+
+    # Launch periodic incremental scan loop
+    if os.environ.get("LENS_TEST_MODE") != "1":
+        _scheduler_task = asyncio.create_task(periodic_rescan_loop())
+
     yield
+
+    # Clean shutdown
+    if _scheduler_task:
+        _scheduler_task.cancel()
+    try:
+        from backend.indexing.monitor import get_watcher
+        get_watcher().stop()
+    except Exception as e:
+        logger.warning(f"Lifespan: error stopping directory watcher: {e}")
 
 
 app = FastAPI(
@@ -94,7 +143,8 @@ class SearchRequest(BaseModel):
     query: str = Field(..., min_length=1, description="Natural language search query")
     category: Optional[str] = Field(None, description="Optional category filter (e.g. documents, spreadsheets)")
     top_k: int = Field(20, ge=1, le=100)
-    min_score: float = Field(0.15, ge=0.0, le=1.0)
+    min_score: Optional[float] = Field(None, ge=0.0, le=1.0)
+    min_relevance: Optional[float] = Field(None, ge=0.0, le=1.0)
 
 
 class IndexStartRequest(BaseModel):
@@ -110,6 +160,8 @@ class ConfigUpdateRequest(BaseModel):
     chunk_overlap: Optional[int] = None
     enable_watchdog: Optional[bool] = None
     index_structured_data: Optional[bool] = None
+    min_relevance: Optional[float] = None
+    rescan_interval_minutes: Optional[int] = None
 
 
 class OpenFileRequest(BaseModel):
@@ -119,12 +171,20 @@ class OpenFileRequest(BaseModel):
 
 @app.get("/api/health")
 def health_check():
-    stats = get_db().get_statistics()
+    db = get_db()
+    stats = db.get_statistics()
+    text_vs = get_vector_store()
+    vis_vs = get_visual_vector_store()
+
     model_loaded = False
     try:
-        model_loaded = get_embedding_engine().model is not None
+        model_loaded = get_embedding_engine().text_model is not None
     except Exception:
         pass
+
+    text_consistent = (stats["total_chunks"] == text_vs.ntotal)
+    visual_consistent = (stats.get("total_images", 0) == vis_vs.ntotal)
+
     return {
         "status": "online",
         "app": "LENS",
@@ -132,7 +192,15 @@ def health_check():
         "model_loaded": model_loaded,
         "model_name": "all-MiniLM-L6-v2",
         "total_files": stats["total_files"],
-        "total_chunks": stats["total_chunks"]
+        "total_chunks": stats["total_chunks"],
+        "total_images": stats.get("total_images", 0),
+        "text_vectors": text_vs.ntotal,
+        "visual_vectors": vis_vs.ntotal,
+        "index_consistent": text_consistent and visual_consistent,
+        "consistency_details": {
+            "text": {"db_chunks": stats["total_chunks"], "faiss_vectors": text_vs.ntotal, "consistent": text_consistent},
+            "visual": {"db_images": stats.get("total_images", 0), "faiss_vectors": vis_vs.ntotal, "consistent": visual_consistent}
+        }
     }
 
 
@@ -185,22 +253,53 @@ def cancel_indexing(_token: bool = Depends(require_token)):
 
 @app.get("/api/index/status")
 def get_index_status():
-    return get_indexer().get_status()
+    from backend.indexing.monitor import get_watcher
+    res = get_indexer().get_status()
+    res["watchdog"] = get_watcher().get_status()
+    return res
 
 
 @app.post("/api/search")
 def search_files(req: SearchRequest):
     try:
+        effective_min = req.min_relevance if req.min_relevance is not None else req.min_score
         response = get_search_engine().search(
             query=req.query,
             category=req.category,
             top_k=req.top_k,
-            min_score=req.min_score
+            min_score=effective_min
         )
         return response
     except Exception as e:
         logger.error(f"Search failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/files/{file_id}/thumbnail")
+def get_file_thumbnail(file_id: int):
+    rec = get_db().get_file_by_id(file_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="File not found")
+    f_path = Path(rec["file_path"])
+    if not f_path.exists() or rec["category"] != "images":
+        raise HTTPException(status_code=404, detail="Image file not accessible")
+
+    previews_dir = get_data_dir() / "previews"
+    previews_dir.mkdir(parents=True, exist_ok=True)
+    thumb_path = previews_dir / f"thumb_{file_id}.jpg"
+
+    if not thumb_path.exists() or thumb_path.stat().st_mtime < f_path.stat().st_mtime:
+        try:
+            from PIL import Image
+            with Image.open(f_path) as img:
+                img_rgb = img.convert("RGB")
+                img_rgb.thumbnail((320, 320), Image.Resampling.LANCZOS)
+                img_rgb.save(str(thumb_path), format="JPEG", quality=85)
+        except Exception as e:
+            logger.warning(f"Could not generate thumbnail for {f_path}: {e}")
+            raise HTTPException(status_code=500, detail="Thumbnail generation failed")
+
+    return FileResponse(str(thumb_path), media_type="image/jpeg")
 
 
 @app.post("/api/search/diagnostics")
@@ -278,7 +377,9 @@ def get_config():
         "chunk_size": config.chunk_size,
         "chunk_overlap": config.chunk_overlap,
         "enable_watchdog": config.enable_watchdog,
-        "index_structured_data": getattr(config, "index_structured_data", True)
+        "index_structured_data": getattr(config, "index_structured_data", True),
+        "min_relevance": getattr(config, "min_relevance", 0.70),
+        "rescan_interval_minutes": getattr(config, "rescan_interval_minutes", 30)
     }
 
 
@@ -316,6 +417,10 @@ def update_config(req: ConfigUpdateRequest, _token: bool = Depends(require_token
         config.chunk_overlap = req.chunk_overlap
     if req.index_structured_data is not None:
         config.index_structured_data = req.index_structured_data
+    if req.min_relevance is not None:
+        config.min_relevance = req.min_relevance
+    if req.rescan_interval_minutes is not None:
+        config.rescan_interval_minutes = req.rescan_interval_minutes
 
     # Watchdog toggle
     if req.enable_watchdog is not None and req.enable_watchdog != config.enable_watchdog:

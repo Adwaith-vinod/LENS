@@ -103,6 +103,21 @@ class DatabaseManager:
             )
             """)
 
+            # Image embeddings table for CLIP visual search
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS image_embeddings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                file_id INTEGER UNIQUE NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+                embedding_id INTEGER UNIQUE NOT NULL,
+                width INTEGER,
+                height INTEGER,
+                format TEXT,
+                created_at TEXT NOT NULL
+            )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_img_emb_file_id ON image_embeddings(file_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_img_emb_id ON image_embeddings(embedding_id)")
+
             conn.commit()
 
     def upsert_file(
@@ -236,6 +251,35 @@ class DatabaseManager:
             cursor.execute("SELECT * FROM chunks WHERE file_id = ? ORDER BY unit_number, chunk_index", (file_id,))
             return [dict(r) for r in cursor.fetchall()]
 
+    def get_file_by_content_hash(self, content_hash: str) -> Optional[Dict[str, Any]]:
+        if not content_hash:
+            return None
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM files WHERE content_hash = ? AND status = 'indexed' LIMIT 1", (content_hash,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_duplicate_locations_by_hash(self, content_hash: str) -> List[str]:
+        if not content_hash:
+            return []
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT file_path FROM files WHERE content_hash = ? ORDER BY id", (content_hash,))
+            return [r["file_path"] for r in cursor.fetchall()]
+
+    def update_file_path(self, old_path: str, new_path: str, new_name: str, new_mtime: str) -> bool:
+        """Update file path, name, and mtime when a file is moved/renamed."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+            UPDATE files
+            SET file_path = ?, file_name = ?, modified_at = ?
+            WHERE file_path = ?
+            """, (new_path, new_name, new_mtime, old_path))
+            conn.commit()
+            return cursor.rowcount > 0
+
     def get_file_by_id(self, file_id: int) -> Optional[Dict[str, Any]]:
         with self.get_connection() as conn:
             cursor = conn.cursor()
@@ -273,13 +317,76 @@ class DatabaseManager:
             rows = cursor.fetchall()
             return [dict(r) for r in rows]
 
-    def delete_file(self, file_path: str) -> List[int]:
+    def upsert_image_embedding(
+        self,
+        file_id: int,
+        width: int = 0,
+        height: int = 0,
+        format: str = ""
+    ) -> int:
+        """Insert or replace image embedding entry for a file. Returns embedding_id."""
+        now = datetime.now().astimezone().isoformat()
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT embedding_id FROM image_embeddings WHERE file_id = ?", (file_id,))
+            row = cursor.fetchone()
+            if row:
+                emb_id = row["embedding_id"]
+                cursor.execute("""
+                UPDATE image_embeddings
+                SET width = ?, height = ?, format = ?, created_at = ?
+                WHERE file_id = ?
+                """, (width, height, format, now, file_id))
+            else:
+                cursor.execute("""
+                INSERT INTO image_embeddings (file_id, embedding_id, width, height, format, created_at)
+                VALUES (?, 0, ?, ?, ?, ?)
+                """, (file_id, width, height, format, now))
+                emb_id = cursor.lastrowid
+                cursor.execute("UPDATE image_embeddings SET embedding_id = ? WHERE id = ?", (emb_id, emb_id))
+            conn.commit()
+            return emb_id
+
+    def prune_image_for_file(self, file_id: int) -> Optional[int]:
+        """Delete image embedding for file_id and return embedding_id if any."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT embedding_id FROM image_embeddings WHERE file_id = ?", (file_id,))
+            row = cursor.fetchone()
+            if row:
+                emb_id = row["embedding_id"]
+                cursor.execute("DELETE FROM image_embeddings WHERE file_id = ?", (file_id,))
+                conn.commit()
+                return emb_id
+            return None
+
+    def get_image_embeddings_by_ids(self, embedding_ids: List[int]) -> List[Dict[str, Any]]:
+        if not embedding_ids:
+            return []
+        placeholders = ",".join("?" for _ in embedding_ids)
+        query = f"""
+        SELECT ie.*, f.file_path, f.file_name, f.extension, f.category, f.file_size_bytes, f.modified_at
+        FROM image_embeddings ie
+        JOIN files f ON ie.file_id = f.id
+        WHERE ie.embedding_id IN ({placeholders})
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(query, embedding_ids)
+            return [dict(r) for r in cursor.fetchall()]
+
+    def delete_file(self, file_path: str) -> Tuple[List[int], Optional[int]]:
+        """
+        Deletes a file, its chunks and image embedding.
+        Returns:
+            (chunk_embedding_ids, image_embedding_id)
+        """
         with self.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT id FROM files WHERE file_path = ?", (file_path,))
             file_row = cursor.fetchone()
             if not file_row:
-                return []
+                return [], None
             f_id = file_row["id"]
 
             cursor.execute("SELECT id, embedding_id FROM chunks WHERE file_id = ?", (f_id,))
@@ -290,9 +397,15 @@ class DatabaseManager:
                 placeholders = ",".join("?" for _ in c_ids)
                 cursor.execute(f"DELETE FROM chunks_fts WHERE chunk_id IN ({placeholders})", c_ids)
 
+            cursor.execute("SELECT embedding_id FROM image_embeddings WHERE file_id = ?", (f_id,))
+            img_row = cursor.fetchone()
+            img_emb_id = img_row["embedding_id"] if img_row else None
+
+            cursor.execute("DELETE FROM chunks WHERE file_id = ?", (f_id,))
+            cursor.execute("DELETE FROM image_embeddings WHERE file_id = ?", (f_id,))
             cursor.execute("DELETE FROM files WHERE id = ?", (f_id,))
             conn.commit()
-            return emb_ids
+            return emb_ids, img_emb_id
 
     def get_chunks_by_ids(self, chunk_ids: List[int]) -> List[Dict[str, Any]]:
         if not chunk_ids:
@@ -357,6 +470,9 @@ class DatabaseManager:
             cursor.execute("SELECT COUNT(*) as total_chunks FROM chunks")
             total_chunks = cursor.fetchone()["total_chunks"]
 
+            cursor.execute("SELECT COUNT(*) as total_images FROM image_embeddings")
+            total_images = cursor.fetchone()["total_images"]
+
             cursor.execute("SELECT category, COUNT(*) as count FROM files GROUP BY category")
             categories = {r["category"]: r["count"] for r in cursor.fetchall()}
 
@@ -368,6 +484,7 @@ class DatabaseManager:
                 "indexed_files": indexed_files,
                 "failed_files": failed_files,
                 "total_chunks": total_chunks,
+                "total_images": total_images,
                 "categories": categories,
                 "last_index_time": last_index
             }

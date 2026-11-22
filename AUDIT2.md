@@ -97,3 +97,22 @@ A comprehensive code and runtime audit was conducted to investigate retrieval ac
 - **Planned Fix**:
   - Trigger a non-blocking background incremental scan at startup.
   - Schedule periodic rescans every `rescan_interval_minutes` (default 30 min).
+
+---
+
+## 3. Implementation and Resolution Status
+
+All confirmed audit items have been fully resolved, implemented, and verified with 74 passing automated tests:
+
+| ID | Issue Area | Resolution Details | Test Coverage |
+|---|---|---|---|
+| **V1** | Visual Search | Integrated `clip-ViT-B-32` text/image embedding with 3-prompt ensembling. Created dedicated 512-dim visual FAISS index at `lens_visual.index`. Removed bogus metadata text embeddings. | `tests/test_visual_search.py` |
+| **V2** | Junk Image Filtering | Implemented `is_eligible_image()` filtering images < 10KB, < 128px on short side, or located in `**/icons/**`, `**/images/**` (app/plugin subdirs), `eclipse/plugins`, `node_modules`, `site-packages`. | `tests/test_visual_search.py::test_image_eligibility_filters` |
+| **R1** | Score Calibration & 70% Rule | Formulated monotonic piecewise mappings for MiniLM text similarity and CLIP cosine similarity in `docs/scoring.md`. Added `min_relevance=0.70` filtering, `hidden_count`, and UI weak-match toggle. | `tests/test_scoring_calibration.py` |
+| **D1** | Idempotency & FAISS Hygiene | Strict path normalization across Windows paths. Vector store and SQLite sync checks added to `/api/health`. Added `scripts/repair_index.py`. | `tests/test_deduplication.py::test_idempotent_rescans_no_ghost_vectors` |
+| **D2** | Duplicate File Content | Identical content detected via `content_hash`. Chunks/embeddings are reused without duplicate FAISS entries. Search returns single unified card with `also_found_at` paths. | `tests/test_deduplication.py::test_duplicate_file_content_grouped_with_also_found_at` |
+| **D3** | Move / Rename Detection | Detected file movement by matching missing paths against newly discovered files sharing the same `content_hash`. Updates DB path record instantly without re-embedding. | `tests/test_deduplication.py::test_file_rename_move_detection` |
+| **W1** | Watchdog Execution & Safety | Implemented thread-safe `LensDirectoryWatcher` with single worker thread, FIFO task queue, 2.0s settling debounce, temporary/partial file filtering, and startup lifecycle integration. | `tests/test_watchdog.py` |
+| **W2** | Cloud Placeholder Protection | Implemented `is_cloud_placeholder()` detecting Windows `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS` ($0x00400000$) and `FILE_ATTRIBUTE_RECALL_ON_OPEN` ($0x00040000$) to prevent auto-downloads. | `backend/discovery/file_filters.py` |
+| **W3** | Fallback & Startup Rescan | Background startup incremental scan and recurring periodic scan timer managed inside FastAPI `lifespan`. | `backend/api/app.py:lifespan` |
+

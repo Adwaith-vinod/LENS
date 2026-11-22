@@ -54,6 +54,8 @@ export default function App() {
   const [copiedPath, setCopiedPath] = useState(null);
   const [notification, setNotification] = useState(null);
   const [systemStats, setSystemStats] = useState(null);
+  const [showAllMatches, setShowAllMatches] = useState(false);
+  const [hiddenCount, setHiddenCount] = useState(0);
   const searchReqIdRef = useRef(0);
 
   // Poll stats for status badge & bootstrap token
@@ -70,9 +72,10 @@ export default function App() {
     setTimeout(() => setNotification(null), 3000);
   };
 
-  const handleSearch = (overrideQuery, overrideCategory) => {
+  const handleSearch = (overrideQuery, overrideCategory, overrideShowAll) => {
     const q = overrideQuery !== undefined ? overrideQuery : query;
     const cat = overrideCategory !== undefined ? overrideCategory : selectedCategory;
+    const showAll = overrideShowAll !== undefined ? overrideShowAll : showAllMatches;
     if (!q.trim()) return;
 
     setLoading(true);
@@ -83,7 +86,7 @@ export default function App() {
       query: q.trim(),
       category: cat === 'all' ? null : cat,
       top_k: 25,
-      min_score: 0.15
+      min_relevance: showAll ? 0.0 : 0.70
     };
 
     apiFetch('/api/search', {
@@ -100,6 +103,7 @@ export default function App() {
           setResults(data.results || []);
           setTotalResults(data.total_results || 0);
           setDuration(data.duration_ms || 0);
+          setHiddenCount(data.hidden_count || 0);
         }
       })
       .catch((err) => {
@@ -168,10 +172,10 @@ export default function App() {
   };
 
   const getMatchTier = (score) => {
-    if (score >= 0.70) {
+    if (score >= 0.85) {
       return { label: 'Best Match', style: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' };
     }
-    if (score >= 0.50) {
+    if (score >= 0.70) {
       return { label: 'Strong Match', style: 'bg-sky-500/20 text-sky-300 border-sky-500/40' };
     }
     return { label: 'Possible Match', style: 'bg-slate-700/40 text-slate-300 border-slate-600/40' };
@@ -380,11 +384,25 @@ export default function App() {
 
             {/* Results Header */}
             {hasSearched && (
-              <div className="flex items-center justify-between text-xs text-slate-400 border-b border-slate-800 pb-3">
-                <span>
-                  Found <strong className="text-white">{totalResults}</strong> matching original{' '}
-                  {totalResults === 1 ? 'file' : 'files'}
-                </span>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-400 border-b border-slate-800 pb-3">
+                <div className="flex items-center space-x-3">
+                  <span>
+                    Found <strong className="text-white">{totalResults}</strong> matching original{' '}
+                    {totalResults === 1 ? 'file' : 'files'}
+                  </span>
+                  {hiddenCount > 0 && (
+                    <button
+                      onClick={() => {
+                        const next = !showAllMatches;
+                        setShowAllMatches(next);
+                        handleSearch(undefined, undefined, next);
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-medium rounded-lg bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 border border-sky-500/30 transition"
+                    >
+                      {showAllMatches ? 'Show only strong matches (≥70%)' : `Show ${hiddenCount} weaker matches`}
+                    </button>
+                  )}
+                </div>
                 <span className="font-mono text-slate-500 flex items-center space-x-1">
                   <Clock className="w-3 h-3" />
                   <span>{duration} ms</span>
@@ -402,15 +420,35 @@ export default function App() {
 
             {/* No Results Empty State */}
             {!loading && hasSearched && results.length === 0 && (
-              <div className="text-center py-16 space-y-3 max-w-md mx-auto">
+              <div className="text-center py-16 space-y-4 max-w-md mx-auto">
                 <div className="w-12 h-12 rounded-2xl bg-slate-800/60 flex items-center justify-center mx-auto text-slate-500">
                   <Search className="w-6 h-6" />
                 </div>
-                <h3 className="text-base font-semibold text-white">No matching files found</h3>
-                <p className="text-xs text-slate-400">
-                  Try rephrasing your search query, selecting "All Files" category, or ensure your
-                  folders have been indexed in the Indexing tab.
-                </p>
+                {hiddenCount > 0 ? (
+                  <>
+                    <h3 className="text-base font-semibold text-white">No strong matches (≥70%)</h3>
+                    <p className="text-xs text-slate-400">
+                      We found {hiddenCount} weaker matches that did not meet the 70% confidence threshold.
+                    </p>
+                    <button
+                      onClick={() => {
+                        setShowAllMatches(true);
+                        handleSearch(undefined, undefined, true);
+                      }}
+                      className="px-4 py-2 text-xs font-semibold text-white bg-slate-800 hover:bg-slate-700 rounded-xl border border-slate-700 shadow transition"
+                    >
+                      Show {hiddenCount} weaker matches
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <h3 className="text-base font-semibold text-white">No matching files found</h3>
+                    <p className="text-xs text-slate-400">
+                      Try rephrasing your search query, selecting "All Files" category, or ensure your
+                      folders have been indexed in the Indexing tab.
+                    </p>
+                  </>
+                )}
               </div>
             )}
 
@@ -430,9 +468,19 @@ export default function App() {
                       {/* Top Bar of Card */}
                       <div className="flex items-start justify-between gap-4">
                         <div className="flex items-start space-x-3 overflow-hidden">
-                          <div className="p-2.5 rounded-xl bg-slate-800/80 text-sky-400 border border-slate-700/60 flex-shrink-0 group-hover:scale-105 transition-transform">
-                            <FileIcon className="w-5 h-5" />
-                          </div>
+                          {item.result_type === 'image' && item.thumbnail_url ? (
+                            <img
+                              src={item.thumbnail_url}
+                              alt={item.file_name}
+                              className="w-12 h-12 object-cover rounded-xl border border-slate-700/60 flex-shrink-0 cursor-pointer hover:opacity-80 transition"
+                              onClick={() => setPreviewFileId(item.file_id)}
+                              onError={(e) => { e.target.style.display = 'none'; }}
+                            />
+                          ) : (
+                            <div className="p-2.5 rounded-xl bg-slate-800/80 text-sky-400 border border-slate-700/60 flex-shrink-0 group-hover:scale-105 transition-transform">
+                              <FileIcon className="w-5 h-5" />
+                            </div>
+                          )}
                           <div className="overflow-hidden">
                             <h3 className="text-base font-bold text-white hover:text-sky-300 transition truncate cursor-pointer"
                               onClick={() => setPreviewFileId(item.file_id)}
@@ -481,6 +529,24 @@ export default function App() {
                           {item.primary_snippet}
                         </p>
                       </div>
+
+                      {/* Duplicate Locations (D2/D3) */}
+                      {item.also_found_at && item.also_found_at.length > 0 && (
+                        <div className="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800/80 text-xs space-y-1.5">
+                          <div className="text-[11px] font-semibold text-slate-400">
+                            Also found at {item.also_found_at.length} duplicate location{item.also_found_at.length > 1 ? 's' : ''}:
+                          </div>
+                          {item.also_found_at.map((loc, idx) => (
+                            <div key={idx} className="flex items-center justify-between text-slate-300 font-mono text-[11px] pl-2 border-l border-slate-700">
+                              <span className="truncate max-w-md" title={loc}>{loc}</span>
+                              <div className="flex items-center space-x-2">
+                                <button onClick={() => handleOpenFile(loc)} className="text-sky-400 hover:underline">Open</button>
+                                <button onClick={() => handleOpenFolder(loc)} className="text-amber-400 hover:underline">Folder</button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
 
                       {/* Bottom Action Buttons */}
                       <div className="flex items-center justify-between pt-1 text-xs">
