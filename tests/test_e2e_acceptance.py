@@ -106,7 +106,10 @@ class TestEndToEndAcceptance(unittest.TestCase):
         file_service = FileService()
         file_service.db = db
         resolved_path = file_service._resolve_path(top.file_id)
-        self.assertEqual(os.path.normcase(resolved_path), os.path.normcase(str(self.dt_pdf)))
+        self.assertEqual(
+    os.path.normcase(os.path.realpath(resolved_path)),
+    os.path.normcase(os.path.realpath(str(self.dt_pdf)))
+)
         self.assertTrue(Path(resolved_path).exists())
 
         # STEP 10: Simulate closing and restarting LENS
